@@ -60,4 +60,4 @@ docker run -i --rm -e QUILLSHIELD_API_KEY=qs_live_YOUR_KEY quillshield-mcp
 
 ## License
 
-The `@quillaudits/mcp` package is MIT-licensed.
+MIT. See [LICENSE](LICENSE).
