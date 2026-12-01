@@ -6,7 +6,7 @@ Run [QuillShield](https://www.quillaudits.com/quillshield/) smart contract audit
 - MCP Registry: `com.quillaudits/mcp`
 - Guide: [MCP for Cursor and Claude](https://www.quillaudits.com/quillshield/developers/mcp-for-cursor-and-claude)
 
-This repository holds the listing files: this README, a Dockerfile, `glama.json` and the license. The server is the npm package; the Dockerfile installs a pinned version of it.
+This repository is the server's source code. Releases of `@quillaudits/mcp` on npm are built from QuillAudits' main repository, and the source of each release is copied here (this is 0.1.0).
 
 ## Setup
 
@@ -61,6 +61,28 @@ The agent can only spend prepaid wallet credit. Cards, Stripe checkout and top-u
 | `> 0` | The tool returns `wallet_topup_required` with a link to [top up](https://shield.quillaudits.com/topup) |
 
 Spending uses the wallet of the organization's owner, the same as the CLI.
+
+## Source layout
+
+| Path | What it is |
+|---|---|
+| `src/index.ts`, `src/run.ts` | Entry point: starts the server on stdio |
+| `src/server.ts` | The MCP tools and their input schemas |
+| `src/wallet-pay.ts` | Quote and wallet payment rules |
+| `src/config.ts`, `src/result.ts` | Settings and tool results |
+| `src/cli/` | The QuillShield API client, config file reading and folder zipping, shared with the QuillShield CLI (`@quillaudits/cli`) |
+| `src/*.test.ts` | Tests |
+
+## Develop
+
+Needs [Bun](https://bun.sh) 1.3+.
+
+```bash
+bun install
+bun test
+bun run typecheck
+bun run build        # dist/mcp.js, runs on Node.js 18+
+```
 
 ## Docker
 
