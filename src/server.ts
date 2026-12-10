@@ -13,9 +13,11 @@ import { basename, extname, resolve } from "node:path";
 import { QuillShieldApi, ApiClientError, formatUsd } from "./cli/api.ts";
 import { zipFolder, folderName } from "./cli/folder-zip.ts";
 import { zipSync } from "fflate";
-import { requireMcpConfig, TOPUP_URL, type McpConfig } from "./config.ts";
-import { payQuoteWithWalletOnly } from "./wallet-pay.ts";
+import { MCP_NOT_CONFIGURED, requireMcpConfig, TOPUP_URL, type McpConfig } from "./config.ts";
+import { ONBOARDING_PROMPT, onboardingPrompt } from "./onboarding.ts";
+import { payQuoteWithWalletOnly, topupRequiredForOrder } from "./wallet-pay.ts";
 import { okJson, errJson, formatApiError, truncateText } from "./result.ts";
+import { registerSkills, SERVER_INSTRUCTIONS, SKILLS_EXTENSION } from "./skills.ts";
 
 const WATCH_CAP_MS = 20_000;
 
@@ -44,12 +46,42 @@ export function createQuillShieldMcpServer(opts?: {
   /** Inject API client for tests. */
   api?: QuillShieldApi;
 }): McpServer {
-  const server = new McpServer({
-    name: "quillaudits",
-    version: "0.1.0",
-  });
+  const server = new McpServer(
+    {
+      name: "quillaudits",
+      version: "0.1.1",
+    },
+    {
+      // Skills over MCP (SEP-2640): skills/list and skills/get, skill files as resources.
+      capabilities: { resources: {}, extensions: { [SKILLS_EXTENSION]: {} } },
+      instructions: SERVER_INSTRUCTIONS,
+    },
+  );
+  registerSkills(server);
 
   const resolveApi = async () => opts?.api ?? (await getApi(opts?.config));
+
+  /** Whether a key is set (env or ~/.quillshield/config.json). A bad URL counts as set: get_wallet reports it. */
+  const hasKey = async () => {
+    if (opts?.api || opts?.config) return true;
+    try {
+      await requireMcpConfig();
+      return true;
+    } catch (err) {
+      return !(err instanceof Error && err.message === MCP_NOT_CONFIGURED);
+    }
+  };
+
+  server.registerPrompt(
+    ONBOARDING_PROMPT,
+    {
+      title: "Get started with QuillShield",
+      description:
+        "Say what QuillShield can do from this agent, then show the organization wallet, " +
+        "or explain how a person sets up the API key if there is none yet.",
+    },
+    async () => onboardingPrompt(await hasKey()),
+  );
 
   // ── Read: projects ─────────────────────────────────────────────────
 
@@ -464,6 +496,7 @@ export function createQuillShieldMcpServer(opts?: {
           quote: paid.quote,
           order: paid.order,
           audit_job_id: paid.audit_job_id,
+          wallet_after: paid.wallet_after,
         });
       } catch (err) {
         return toolErr(err);
@@ -502,6 +535,7 @@ export function createQuillShieldMcpServer(opts?: {
           quote: paid.quote,
           order: paid.order,
           audit_job_id: paid.audit_job_id,
+          wallet_after: paid.wallet_after,
         });
       } catch (err) {
         return toolErr(err);
@@ -513,7 +547,8 @@ export function createQuillShieldMcpServer(opts?: {
     "start_audit",
     {
       description:
-        "Retry starting an audit for an order that is already paid (idempotent start-audit).",
+        "Retry starting an audit for an order that is already paid (idempotent start-audit). " +
+        "An unpaid order the wallet cannot cover returns wallet_topup_required with the top-up link.",
       inputSchema: {
         order_id: z.string().regex(ULID_RE, "must be an id as returned by the API").describe("Paid order id"),
       },
@@ -522,6 +557,9 @@ export function createQuillShieldMcpServer(opts?: {
       try {
         const api = await resolveApi();
         const order = await api.getOrder(order_id);
+        if (order.payment_status !== "paid" && order.final_price_cents > 0) {
+          return errJson(await topupRequiredForOrder(api, order));
+        }
         if (order.payment_status !== "paid") {
           return errJson({
             code: "order_not_paid",

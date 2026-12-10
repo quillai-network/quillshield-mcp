@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile
 COPY src ./src
+COPY skills ./skills
 RUN bun run build
 
 FROM node:22.23.5-alpine

@@ -6,7 +6,7 @@ Run [QuillShield](https://www.quillaudits.com/quillshield/) smart contract audit
 - MCP Registry: `com.quillaudits/mcp`
 - Guide: [MCP for Cursor and Claude](https://www.quillaudits.com/quillshield/developers/mcp-for-cursor-and-claude)
 
-This repository is the server's source code. Releases of `@quillaudits/mcp` on npm are built from QuillAudits' main repository, and the source of each release is copied here (this is 0.1.0).
+This repository is the server's source code. Releases of `@quillaudits/mcp` on npm are built from QuillAudits' main repository, and the source of each release is copied here (this is 0.1.1).
 
 ## Setup
 
@@ -51,6 +51,10 @@ Without a key the server still starts and lists its tools; every call then retur
 
 A typical run: `get_wallet` → `submit_audit` (`pay: false`) → optional `apply_coupon` → `pay_quote` (`confirm: true`) → `watch_audit` → `list_findings` / `get_report`.
 
+**Prompt:** `quillshield_onboarding` greets a new user, says what the agent can do and shows the wallet balance (or, without a key, explains how to create one).
+
+**Resource:** `skill://quillshield-pre-audit/SKILL.md`, a pre-audit checklist the agent reads before starting an audit.
+
 ## Payments
 
 The agent can only spend prepaid wallet credit. Cards, Stripe checkout and top-ups stay in the dashboard.
@@ -70,6 +74,8 @@ Spending uses the wallet of the organization's owner, the same as the CLI.
 | `src/server.ts` | The MCP tools and their input schemas |
 | `src/wallet-pay.ts` | Quote and wallet payment rules |
 | `src/config.ts`, `src/result.ts` | Settings and tool results |
+| `src/onboarding.ts` | Server instructions and the `quillshield_onboarding` prompt |
+| `src/skills.ts`, `skills/` | The pre-audit skill, served as an MCP resource |
 | `src/cli/` | The QuillShield API client, config file reading and folder zipping, shared with the QuillShield CLI (`@quillaudits/cli`) |
 | `src/*.test.ts` | Tests |
 

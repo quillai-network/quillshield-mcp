@@ -9,16 +9,40 @@ import {
   formatUsd,
   type AuditOrder,
   type PriceQuote,
+  type UserWallet,
 } from "./cli/api.ts";
 import { TOPUP_URL } from "./config.ts";
 
+export const TOPUP_CTA_LABEL = "Top up credits";
+
+/** What the agent tells the user when the wallet is short. Never a card or a payment flow in chat. */
+export const TOPUP_AGENT_INSTRUCTION =
+  `Show the user the Top up credits link (${TOPUP_URL}). ` +
+  "Tell them QuillShield needs a wallet top-up before this audit can start. " +
+  "Do not take a card in chat and do not invent a payment flow. " +
+  "After they top up, call get_wallet, and if the balance covers the quote, call pay_quote with confirm true.";
+
+/**
+ * The org wallet cannot cover a quote. `error` and the USD strings are the agreed
+ * payload (GTM handoff E2, 30 Nov 2026); `code` and `final_price_cents` stay for
+ * clients that already read them.
+ */
 export type WalletTopupRequired = {
+  error: "wallet_topup_required";
   code: "wallet_topup_required";
   message: string;
-  final_price_cents: number;
-  quote_id: string;
+  cta_label: typeof TOPUP_CTA_LABEL;
   topup_url: string;
-  quote: PriceQuote;
+  /** Price of the quote after coupons, before wallet credits, e.g. "379.00". */
+  quote_usd: string;
+  /** Prepaid, refund and bonus credits in the org wallet, e.g. "50.00". */
+  wallet_balance_usd: string;
+  /** Still due after wallet credits, e.g. "329.00". */
+  shortfall_usd: string;
+  quote_id: string;
+  agent_instruction: string;
+  /** shortfall_usd in cents. */
+  final_price_cents: number;
 };
 
 export type ConfirmRequired = {
@@ -34,6 +58,11 @@ export type PayWalletOk = {
   quote: PriceQuote;
   order: AuditOrder | null;
   audit_job_id: string;
+  /**
+   * The org wallet after the spend, the same object get_wallet returns (prepaid, refund and
+   * bonus credits in cents), so the agent needs no extra call. null if it could not be read.
+   */
+  wallet_after: UserWallet | null;
 };
 
 export type PayWalletErr = {
@@ -43,17 +72,88 @@ export type PayWalletErr = {
 
 export type PayWalletResult = PayWalletOk | PayWalletErr;
 
-export function walletTopupRequired(quote: PriceQuote): WalletTopupRequired {
+/** Cents as a plain USD string with two decimals: 37900 -> "379.00". */
+export function usdString(cents: number): string {
+  return (Math.max(0, Math.round(cents)) / 100).toFixed(2);
+}
+
+/** Wallet credits a quote already counts (prepaid, refund, signup bonus). */
+function walletAppliedCents(quote: PriceQuote): number {
+  return quote.prepaid_credit_applied_cents + quote.refund_credit_applied_cents + quote.signup_bonus_applied_cents;
+}
+
+/** Spendable org wallet: prepaid, refund and bonus credits (the signup credit is part of bonus). */
+export function walletBalanceCents(wallet: Pick<UserWallet, "prepaid_credit_cents" | "refund_credit_cents" | "bonus_credit_cents">): number {
+  return wallet.prepaid_credit_cents + wallet.refund_credit_cents + wallet.bonus_credit_cents;
+}
+
+/**
+ * Payload for a quote the wallet cannot cover. `walletCents` is the org wallet
+ * balance (from get_wallet); without it, the credits the quote already counts are
+ * used. `dueCents` overrides the quote's due amount when the server reported a
+ * newer one (a wallet that changed between quote and order).
+ */
+export function walletTopupRequired(
+  quote: PriceQuote,
+  walletCents?: number,
+  dueCents: number = quote.final_price_cents,
+): WalletTopupRequired {
+  const shortfall = usdString(dueCents);
+  const price = usdString(Math.max(quote.final_price_cents + walletAppliedCents(quote), dueCents));
   return {
+    error: "wallet_topup_required",
     code: "wallet_topup_required",
-    message:
-      `This full audit still costs ${formatUsd(quote.final_price_cents)} after coupons and wallet credits. ` +
-      `Top up prepaid balance in the dashboard (${TOPUP_URL}), then retry.`,
-    final_price_cents: quote.final_price_cents,
-    quote_id: quote.id,
+    message: `The org wallet is $${shortfall} short of this $${price} quote. Open ${TOPUP_URL} to add funds, then retry the audit.`,
+    cta_label: TOPUP_CTA_LABEL,
     topup_url: TOPUP_URL,
-    quote,
+    quote_usd: price,
+    wallet_balance_usd: usdString(walletCents ?? walletAppliedCents(quote)),
+    shortfall_usd: shortfall,
+    quote_id: quote.id,
+    agent_instruction: TOPUP_AGENT_INSTRUCTION,
+    final_price_cents: Math.max(0, Math.round(dueCents)),
   };
+}
+
+/** The org wallet, or null if it can't be read: a payment that went through never fails on this. */
+async function readWallet(api: QuillShieldApi): Promise<UserWallet | null> {
+  try {
+    return await api.getWallet();
+  } catch {
+    return null;
+  }
+}
+
+/** walletTopupRequired with the balance read from the org wallet (best effort: never fails the tool). */
+export async function topupRequired(
+  api: QuillShieldApi,
+  quote: PriceQuote,
+  dueCents: number = quote.final_price_cents,
+): Promise<WalletTopupRequired> {
+  let walletCents: number | undefined;
+  try {
+    walletCents = walletBalanceCents(await api.getWallet());
+  } catch {
+    walletCents = undefined;
+  }
+  return walletTopupRequired(quote, walletCents, dueCents);
+}
+
+/** For an unpaid order: the numbers of its quote when the API returns it, else the order's own due amount. */
+export async function topupRequiredForOrder(api: QuillShieldApi, order: AuditOrder): Promise<WalletTopupRequired> {
+  let quote: PriceQuote;
+  try {
+    quote = await api.getQuote(order.quote_id);
+  } catch {
+    quote = {
+      id: order.quote_id,
+      final_price_cents: order.final_price_cents,
+      prepaid_credit_applied_cents: 0,
+      refund_credit_applied_cents: 0,
+      signup_bonus_applied_cents: 0,
+    } as PriceQuote;
+  }
+  return topupRequired(api, quote, order.final_price_cents);
 }
 
 export function confirmRequired(quote: PriceQuote): ConfirmRequired {
@@ -103,7 +203,7 @@ export async function payQuoteWithWalletOnly(
   let quote = await api.getQuote(quoteId);
   if (quote.reused_audit_job_id) {
     log.success(`Existing report reused at no charge: ${quote.reused_audit_job_id}`);
-    return { ok: true, quote, order: null, audit_job_id: quote.reused_audit_job_id };
+    return { ok: true, quote, order: null, audit_job_id: quote.reused_audit_job_id, wallet_after: await readWallet(api) };
   }
   if (quote.status === "draft") quote = await api.refreshQuoteWallet(quoteId);
   if (opts.coupon && quote.status !== "accepted") {
@@ -112,7 +212,7 @@ export async function payQuoteWithWalletOnly(
   }
 
   if (quote.final_price_cents > 0) {
-    return { ok: false, error: walletTopupRequired(quote) };
+    return { ok: false, error: await topupRequired(api, quote) };
   }
 
   if (!opts.confirm) {
@@ -127,7 +227,7 @@ export async function payQuoteWithWalletOnly(
   } catch (err) {
     if (!(err instanceof ApiClientError) || err.status !== 402) throw err;
     const details = err.details as { final_price_cents?: number } | undefined;
-    return { ok: false, error: walletTopupRequired({ ...quote, final_price_cents: details?.final_price_cents ?? quote.final_price_cents }) };
+    return { ok: false, error: await topupRequired(api, quote, details?.final_price_cents ?? quote.final_price_cents) };
   }
   log.success(`Order ${order.id} — ${order.payment_status}`);
 
@@ -137,10 +237,7 @@ export async function payQuoteWithWalletOnly(
     if (order.payment_status !== "paid") {
       return {
         ok: false,
-        error: walletTopupRequired({
-          ...quote,
-          final_price_cents: order.final_price_cents || quote.final_price_cents,
-        }),
+        error: await topupRequired(api, quote, order.final_price_cents || quote.final_price_cents),
       };
     }
   }
@@ -153,5 +250,5 @@ export async function payQuoteWithWalletOnly(
   }
 
   log.success(`Audit job ${jobId}`);
-  return { ok: true, quote, order, audit_job_id: jobId };
+  return { ok: true, quote, order, audit_job_id: jobId, wallet_after: await readWallet(api) };
 }
